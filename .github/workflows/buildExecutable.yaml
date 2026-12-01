@@ -4,9 +4,15 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    secrets:
+      SIGNPATH_API_TOKEN:
+        required: true
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -27,9 +33,28 @@ jobs:
       - name: Build executable
         run: |
           uv run pyinstaller l10nUtil.spec
-      - name: Upload artifact
+      - name: Upload unsigned artifact
+        id: upload-unsigned-artifact
         uses: actions/upload-artifact@v7
         with:
-          name: l10nUtil
           path: dist/l10nUtil.exe
           archive: false
+      - name: Submit signing request
+        if: github.event_name != 'pull_request'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '12147e94-bba9-4fef-b29b-300398e90c5a'
+          project-slug: 'nvdaL10n'
+          signing-policy-slug: 'release_signing_policy'
+          github-artifact-id: '${{ steps.upload-unsigned-artifact.outputs.artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'signed'
+          skip-decompress: true
+      - name: Upload signed artifact
+        if: github.event_name != 'pull_request'
+        id: upload-signed-artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: signedL10nUtil
+          path: signed/l10nUtil.exe
