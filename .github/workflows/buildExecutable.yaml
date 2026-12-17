@@ -24,9 +24,25 @@ jobs:
         run: |
           uv sync
           uv run prek run --all-files
+      - name: Install signPath
+        env:
+          apiSigningToken: ${{ github.event_name == 'push' && secrets.API_SIGNING_TOKEN || '' }}
+        if: ${{ env.apiSigningToken }}
+        shell: cmd
+        run: |
+          PowerShell -Command "Set-ExecutionPolicy Bypass"
+          PowerShell -Command "Set-PSRepository PSGallery -InstallationPolicy Trusted"
+          PowerShell -Command "Install-Module -Name SignPath -Force"
       - name: Build executable
         run: |
           uv run pyinstaller l10nUtil.spec
+      - name: Sign executable
+        env:
+          apiSigningToken: ${{ github.event_name == 'push' && secrets.API_SIGNING_TOKEN || '' }}
+        if: ${{ env.apiSigningToken }}
+        shell: powershell
+        run: |
+          .\ci\scripts\sign.ps1 -ApiToken $env:apiSigningToken -FileToSign .\dist\l10nUtil.exe
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
