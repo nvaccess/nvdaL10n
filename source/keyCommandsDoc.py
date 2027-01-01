@@ -12,11 +12,13 @@ Refer to user guide standards for more information on syntax rules:
 https://github.com/nvaccess/nvda/blob/master/projectDocs/dev/documentation/userGuideStandards.md
 """
 
+import html
 import re
 from collections.abc import Iterator
 from enum import Enum, IntEnum, StrEnum, auto
 
 from markdown import Extension, Markdown
+from markdown.extensions.toc import slugify, unique
 from markdown.preprocessors import Preprocessor
 
 LINE_END = "\r\n"
@@ -91,15 +93,60 @@ class KeyCommandsPreprocessor(Preprocessor):
 		self._skippedTitle = False
 		self._ugHeadingIds: set[str] = set()
 
+	@staticmethod
+	def _headingIds(lines: list[str]) -> set[str]:
+		"""IDs of every heading in C{lines}, in document order.
+
+		A heading with an explicit C{{#id}} keeps that ID. Any other
+		heading gets the ID the table of contents extension generates
+		from its text, made unique against the IDs already seen, so a
+		link to such a heading is recognised just like an explicit one.
+		Headings inside fenced code blocks are literal examples, not
+		heading targets, and are ignored.
+		"""
+		ids: set[str] = set()
+		fence: str | None = None
+		for rawLine in lines:
+			line = rawLine.strip()
+			fenceMatch = Regex.CODE_FENCE.value.match(line)
+			if fence is not None:
+				# A closing fence uses the same character, is at least as
+				# long as the opening fence, and carries no info string.
+				if (
+					fenceMatch
+					and fenceMatch.group("fence")[0] == fence[0]
+					and len(fenceMatch.group("fence")) >= len(fence)
+					and not line[fenceMatch.end() :].strip()
+				):
+					fence = None
+				continue
+			if fenceMatch:
+				fence = fenceMatch.group("fence")
+				continue
+			heading = Regex.HEADING.value.match(line)
+			if not heading:
+				continue
+			explicitIds = Regex.HEADING_ID.value.findall(line)
+			if explicitIds:
+				ids.update(explicitIds)
+				continue
+			text = heading.group("txt").strip()
+			text = re.sub(r"\s+#+\s*$", "", text)  # closing hashes
+			text = re.sub(r"\{[^}]*\}\s*$", "", text).strip()  # attributes without an ID
+			text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)  # image alt text
+			text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # inline link text
+			text = re.sub(r"\[([^\]]*)\]\[[^\]]*\]", r"\1", text)  # reference link text
+			text = re.sub(r"<[^>]+>", "", text)
+			text = html.unescape(text).replace("`", "")
+			text = re.sub(r"(\*\*|~~)(.+?)\1", r"\2", text)
+			text = re.sub(r"(?<!\w)[*_](.+?)[*_](?!\w)", r"\1", text)
+			ids.add(unique(slugify(text, "-"), ids))
+		return ids
+
 	def run(self, lines: list[str]) -> list[str]:
-		# Explicit heading IDs in the full user guide, used to repair
-		# fragment links whose target heading is not included below.
-		self._ugHeadingIds = {
-			match.group(1)
-			for line in lines
-			if Regex.HEADING.value.match(line.strip())
-			for match in Regex.HEADING_ID.value.finditer(line)
-		}
+		# Heading IDs in the full user guide, used to repair fragment
+		# links whose target heading is not included below.
+		self._ugHeadingIds = self._headingIds(lines)
 		# Turn this into an iterator so we can use next() to seek through lines.
 		self._ugLines = iter(lines)
 		for line in self._ugLines:
@@ -135,12 +182,7 @@ class KeyCommandsPreprocessor(Preprocessor):
 		user guide document instead. Links to included headings and
 		unknown fragments are left unchanged.
 		"""
-		includedIds = {
-			match.group(1)
-			for line in kcLines
-			if Regex.HEADING.value.match(line.strip())
-			for match in Regex.HEADING_ID.value.finditer(line)
-		}
+		includedIds = self._headingIds(kcLines)
 		omittedIds = self._ugHeadingIds - includedIds
 		if not omittedIds:
 			return kcLines.copy()
@@ -162,16 +204,24 @@ class KeyCommandsPreprocessor(Preprocessor):
 			return "".join(parts)
 
 		rewritten: list[str] = []
-		fenceChar: str | None = None
+		fence: str | None = None
 		for line in kcLines:
-			fence = Regex.CODE_FENCE.value.match(line)
-			if fenceChar is not None:
+			fenceMatch = Regex.CODE_FENCE.value.match(line)
+			if fence is not None:
 				rewritten.append(line)
-				if fence and fence.group("fence").startswith(fenceChar):
-					fenceChar = None
+				# Only a fence of the same character and at least the
+				# opening length closes the block, so a shorter fence
+				# line inside a longer block stays literal.
+				if (
+					fenceMatch
+					and fenceMatch.group("fence")[0] == fence[0]
+					and len(fenceMatch.group("fence")) >= len(fence)
+					and not line[fenceMatch.end() :].strip()
+				):
+					fence = None
 				continue
-			if fence:
-				fenceChar = fence.group("fence")[0]
+			if fenceMatch:
+				fence = fenceMatch.group("fence")
 				rewritten.append(line)
 				continue
 			rewritten.append(rewriteLine(line))
