@@ -49,6 +49,40 @@ def parsedLinks(markdownText: str) -> list[tuple[str | None, str | None, str]]:
 	return collector.links
 
 
+class _HeadingCollector(HTMLParser):
+	"""Collect (id, text) for every heading in the parsed document."""
+
+	def __init__(self):
+		super().__init__()
+		self.headings: list[tuple[str | None, str]] = []
+		self._currentId: str | None = None
+		self._text: list[str] | None = None
+
+	def handle_starttag(self, tag, attrs):
+		if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+			self._currentId = dict(attrs).get("id")
+			self._text = []
+
+	def handle_data(self, data):
+		if self._text is not None:
+			self._text.append(data)
+
+	def handle_endtag(self, tag):
+		if tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and self._text is not None:
+			self.headings.append((self._currentId, "".join(self._text).strip()))
+			self._currentId = None
+			self._text = None
+
+
+def renderedHeadings(markdownText: str) -> list[tuple[str | None, str]]:
+	# Render as the generated documents are rendered, with the table
+	# of contents extension assigning auto-generated heading IDs.
+	html = markdown.markdown(markdownText, extensions=["extra", "toc"])
+	collector = _HeadingCollector()
+	collector.feed(html)
+	return collector.headings
+
+
 def document(includedLines: list[str]) -> list[str]:
 	return [
 		"# User Guide",
@@ -190,6 +224,109 @@ class TestOmittedHeadingLinks(unittest.TestCase):
 		self.assertIn("\n[secure mode](#SecureMode)\n", result)
 		self.assertEqual(
 			[("userGuide.html#SecureMode", None, "secure mode")],
+			parsedLinks(result),
+		)
+
+	def testSecondDuplicateHeadingKeepsItsIdentityWhenFirstIsOmitted(self):
+		lines = [
+			"# User Guide",
+			"<!-- KC:title: Key Commands -->",
+			"## Notes",
+			"First notes content.",
+			"## Notes",
+			"<!-- KC:beginInclude -->",
+			"Second notes content.",
+			"See the [first notes](#notes) and the [second notes](#notes_1).",
+			"<!-- KC:endInclude -->",
+		]
+		# In the full guide the two headings are notes and notes_1.
+		self.assertEqual(
+			[("user-guide", "User Guide"), ("notes", "Notes"), ("notes_1", "Notes")],
+			renderedHeadings("\n".join(lines)),
+		)
+		result = generateKeyCommands(lines)
+		# Only the second Notes heading is included, with its own
+		# content, and extraction renumbers it to notes.
+		self.assertIn("Second notes content.", result)
+		self.assertNotIn("First notes content.", result)
+		self.assertEqual(
+			[("key-commands", "Key Commands"), ("notes", "Notes")],
+			renderedHeadings(result),
+		)
+		# So the link to the omitted first heading goes to the guide,
+		# and the link to the included second heading follows it to
+		# its renumbered ID instead of leaving this document.
+		self.assertEqual(
+			[
+				("userGuide.html#notes", None, "first notes"),
+				("#notes", None, "second notes"),
+			],
+			parsedLinks(result),
+		)
+
+	def testAutoHeadingRenumberedByExplicitIdElsewhere(self):
+		lines = [
+			"# User Guide",
+			"<!-- KC:title: Key Commands -->",
+			"## Notes",
+			"<!-- KC:beginInclude -->",
+			"Notes content.",
+			"See the [notes](#notes_1) and the [other section](#notes).",
+			"<!-- KC:endInclude -->",
+			"## Other {#notes}",
+			"Other content.",
+		]
+		# The explicit {#notes} is reserved before auto-generated IDs
+		# are assigned, so in the full guide Notes is notes_1 even
+		# though it comes first.
+		self.assertEqual(
+			[("user-guide", "User Guide"), ("notes_1", "Notes"), ("notes", "Other")],
+			renderedHeadings("\n".join(lines)),
+		)
+		result = generateKeyCommands(lines)
+		# Only Notes is included, and without the explicit ID in this
+		# document it is renumbered to notes.
+		self.assertIn("Notes content.", result)
+		self.assertNotIn("Other content.", result)
+		self.assertEqual(
+			[("key-commands", "Key Commands"), ("notes", "Notes")],
+			renderedHeadings(result),
+		)
+		self.assertEqual(
+			[
+				("#notes", None, "notes"),
+				("userGuide.html#notes", None, "other section"),
+			],
+			parsedLinks(result),
+		)
+
+	def testOmittedAutoHeadingRenumberedByExplicitIdElsewhere(self):
+		lines = [
+			"# User Guide",
+			"<!-- KC:title: Key Commands -->",
+			"## Notes",
+			"Notes content.",
+			"## Other {#notes}",
+			"<!-- KC:beginInclude -->",
+			"Other content.",
+			"See the [notes](#notes_1) and the [other section](#notes).",
+			"<!-- KC:endInclude -->",
+		]
+		result = generateKeyCommands(lines)
+		self.assertIn("Other content.", result)
+		self.assertNotIn("Notes content.", result)
+		self.assertEqual(
+			[("key-commands", "Key Commands"), ("notes", "Other")],
+			renderedHeadings(result),
+		)
+		# Notes is notes_1 in the full guide (see the previous test),
+		# so its link goes to the guide under that ID, while the
+		# included explicit heading stays local.
+		self.assertEqual(
+			[
+				("userGuide.html#notes_1", None, "notes"),
+				("#notes", None, "other section"),
+			],
 			parsedLinks(result),
 		)
 
