@@ -40,6 +40,8 @@ class Command(StrEnum):
 class Regex(Enum):
 	COMMAND = re.compile(r"^<!-- KC:(?P<cmd>[^:\s]+)(?:: (?P<arg>.*))? -->$")
 	HEADING = re.compile(r"^(?P<id>#+)(?P<txt>.*)$")
+	HEADING_ID = re.compile(r"\{#([A-Za-z0-9_-]+)\}")
+	FRAGMENT_LINK = re.compile(r"\]\(#([A-Za-z0-9_-]+)\)")
 	SETTING_SINGLE_KEY = re.compile(r"^[^|]+?[:：]\s*(.+?)\s*$")
 	TABLE_ROW = re.compile(r"^(\|.*\|)$")
 
@@ -82,8 +84,17 @@ class KeyCommandsPreprocessor(Preprocessor):
 		self._lineNum: int = 0
 		# We want to skip the title line to replace it with the KC:TITLE command argument.
 		self._skippedTitle = False
+		self._ugHeadingIds: set[str] = set()
 
 	def run(self, lines: list[str]) -> list[str]:
+		# Explicit heading IDs in the full user guide, used to repair
+		# fragment links whose target heading is not included below.
+		self._ugHeadingIds = {
+			match.group(1)
+			for line in lines
+			if Regex.HEADING.value.match(line.strip())
+			for match in Regex.HEADING_ID.value.finditer(line)
+		}
 		# Turn this into an iterator so we can use next() to seek through lines.
 		self._ugLines = iter(lines)
 		for line in self._ugLines:
@@ -108,7 +119,33 @@ class KeyCommandsPreprocessor(Preprocessor):
 			if self._kcInclude:
 				self._kcLines.append(line)
 
-		return self._kcLines.copy()
+		return self._rewriteOmittedHeadingLinks(self._kcLines)
+
+	def _rewriteOmittedHeadingLinks(self, kcLines: list[str]) -> list[str]:
+		"""Point fragment links at the user guide when their heading was omitted.
+
+		Included blocks can link to a heading that only exists in the full
+		user guide (for example "Secure Mode"). In the key commands
+		document such a fragment has no target, so link to the sibling
+		user guide document instead. Links to included headings and
+		unknown fragments are left unchanged.
+		"""
+		includedIds = {
+			match.group(1)
+			for line in kcLines
+			if Regex.HEADING.value.match(line.strip())
+			for match in Regex.HEADING_ID.value.finditer(line)
+		}
+		omittedIds = self._ugHeadingIds - includedIds
+		if not omittedIds:
+			return kcLines.copy()
+
+		def replace(match: re.Match) -> str:
+			if match.group(1) in omittedIds:
+				return f"](userGuide.html#{match.group(1)})"
+			return match.group(0)
+
+		return [Regex.FRAGMENT_LINK.value.sub(replace, line) for line in kcLines]
 
 	def _command(self, cmd: Command | None = None, arg: str | None = None):
 		# Handle header commands.
