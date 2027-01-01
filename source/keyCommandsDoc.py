@@ -41,7 +41,12 @@ class Regex(Enum):
 	COMMAND = re.compile(r"^<!-- KC:(?P<cmd>[^:\s]+)(?:: (?P<arg>.*))? -->$")
 	HEADING = re.compile(r"^(?P<id>#+)(?P<txt>.*)$")
 	HEADING_ID = re.compile(r"\{#([A-Za-z0-9_-]+)\}")
-	FRAGMENT_LINK = re.compile(r"\]\(#([A-Za-z0-9_-]+)\)")
+	# A fragment link, keeping any title: [text](#Heading "Title")
+	FRAGMENT_LINK = re.compile(
+		r"\]\(#(?P<id>[A-Za-z0-9_-]+)(?P<title>\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\)"
+	)
+	CODE_FENCE = re.compile(r"^\s*(?P<fence>`{3,}|~{3,})")
+	CODE_SPAN = re.compile(r"(?P<ticks>`+)(?:(?!(?P=ticks)).)*?(?P=ticks)")
 	SETTING_SINGLE_KEY = re.compile(r"^[^|]+?[:：]\s*(.+?)\s*$")
 	TABLE_ROW = re.compile(r"^(\|.*\|)$")
 
@@ -141,11 +146,36 @@ class KeyCommandsPreprocessor(Preprocessor):
 			return kcLines.copy()
 
 		def replace(match: re.Match) -> str:
-			if match.group(1) in omittedIds:
-				return f"](userGuide.html#{match.group(1)})"
+			if match.group("id") in omittedIds:
+				return f"](userGuide.html#{match.group('id')}{match.group('title') or ''})"
 			return match.group(0)
 
-		return [Regex.FRAGMENT_LINK.value.sub(replace, line) for line in kcLines]
+		def rewriteLine(line: str) -> str:
+			# Leave literal examples alone: only rewrite outside code spans.
+			parts: list[str] = []
+			pos = 0
+			for span in Regex.CODE_SPAN.value.finditer(line):
+				parts.append(Regex.FRAGMENT_LINK.value.sub(replace, line[pos : span.start()]))
+				parts.append(span.group(0))
+				pos = span.end()
+			parts.append(Regex.FRAGMENT_LINK.value.sub(replace, line[pos:]))
+			return "".join(parts)
+
+		rewritten: list[str] = []
+		fenceChar: str | None = None
+		for line in kcLines:
+			fence = Regex.CODE_FENCE.value.match(line)
+			if fenceChar is not None:
+				rewritten.append(line)
+				if fence and fence.group("fence").startswith(fenceChar):
+					fenceChar = None
+				continue
+			if fence:
+				fenceChar = fence.group("fence")[0]
+				rewritten.append(line)
+				continue
+			rewritten.append(rewriteLine(line))
+		return rewritten
 
 	def _command(self, cmd: Command | None = None, arg: str | None = None):
 		# Handle header commands.
